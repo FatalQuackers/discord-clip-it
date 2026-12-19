@@ -31,16 +31,10 @@ click **More info > Run anyway**.
 
 ## Releasing a new version (maintainer)
 
-Bump `version` in `Cargo.toml`, commit, then push a matching tag:
-
-```powershell
-git tag v1.2.0
-git push origin v1.2.0
-```
-
-GitHub Actions (`.github/workflows/release.yml`) builds a portable exe (AVX2, no
-`-march=native`) and attaches it to the release. Every installed copy picks it up within
-6 hours, or immediately via **Check now**.
+Bump `version` in `Cargo.toml` and push to `main`. GitHub Actions
+(`.github/workflows/release.yml`) sees there's no release for that version yet, builds a
+portable exe (AVX2, no `-march=native`), and publishes release `v<version>` with it. Every
+installed copy picks it up within 6 hours, or right away via **Check now**.
 
 ## Project layout
 

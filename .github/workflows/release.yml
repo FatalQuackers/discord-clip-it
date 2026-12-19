@@ -1,15 +1,21 @@
-# Builds a portable discord-clip-it.exe and attaches it to a GitHub Release.
-# Push a tag like v1.2.0 (matching the version in Cargo.toml) and every installed copy
-# auto-updates within ~6 hours.
+# Builds a portable discord-clip-it.exe and publishes it as a GitHub Release.
+#
+# To ship a new version: bump `version` in Cargo.toml and push to main. If no release
+# v<version> exists yet, this builds it, creates the tag + release, and every installed
+# copy auto-updates within ~6 hours (or right away with "Check now").
 name: release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   windows:
@@ -22,35 +28,53 @@ jobs:
       GGML_AVX2: "ON"
       GGML_FMA: "ON"
       GGML_F16C: "ON"
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read version and check for an existing release
+        id: ver
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          gh release view "v$ver" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release v$ver already exists; nothing to do."
+            "skip=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "skip=false" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.ver.outputs.skip != 'true'
 
       - uses: Swatinem/rust-cache@v2
+        if: steps.ver.outputs.skip != 'true'
 
       - name: Locate CMake and libclang on the runner
+        if: steps.ver.outputs.skip != 'true'
         shell: pwsh
         run: |
           "CMAKE=$((Get-Command cmake).Source)" >> $env:GITHUB_ENV
           "LIBCLANG_PATH=$(Split-Path (Get-Command clang).Source)" >> $env:GITHUB_ENV
 
-      - name: Check tag matches Cargo.toml version
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ("v$ver" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != Cargo.toml v$ver" }
-
       - name: Test
+        if: steps.ver.outputs.skip != 'true'
         run: cargo test --release --locked
 
       - name: Build
+        if: steps.ver.outputs.skip != 'true'
         run: cargo build --release --locked
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: steps.ver.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Discord Clip It v${{ steps.ver.outputs.version }}
           files: target/release/discord-clip-it.exe
           generate_release_notes: true
+          make_latest: true
