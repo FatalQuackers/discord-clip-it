@@ -1,6 +1,6 @@
 [package]
 name = "discord-clip-it"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Say \"Discord, clip it\" to trigger Discord Clips. Offline, local, tiny."
 license = "MIT"

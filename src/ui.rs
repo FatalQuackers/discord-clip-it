@@ -348,6 +348,10 @@ impl ClipApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let norm = crate::recognizer::normalize(&h.text);
                     let known = self.cfg.wake_phrases.iter().any(|p| crate::recognizer::normalize(p) == norm);
+                    let took = format!("{:.1}s", h.took_ms as f32 / 1000.0);
+                    let took_color = if h.took_ms > 1500 { AMBER } else { MUTED };
+                    ui.label(RichText::new(took).size(11.0).color(took_color))
+                        .on_hover_text("How long recognition took. Over ~1.5 s: try Recognition: Fast.");
                     if h.matched {
                         ui.label(RichText::new("clipped").size(11.0).color(GREEN));
                     } else if !known && !norm.is_empty() && norm.split(' ').count() <= 8 {

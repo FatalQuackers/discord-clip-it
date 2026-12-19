@@ -9,11 +9,18 @@ pub const SAMPLE_RATE: usize = 16_000;
 pub const FRAME: usize = 480; // 30 ms
 
 const START_FRAMES: u32 = 2; // 60 ms above threshold to open a segment
-const END_SILENCE_FRAMES: u32 = 17; // ~500 ms below threshold to close it
+const END_SILENCE_FRAMES: u32 = 12; // ~360 ms below threshold closes it
 const PREROLL_FRAMES: usize = 10; // keep 300 ms before speech onset (catches the "D" of Discord)
 const MIN_VOICED_FRAMES: u32 = 8; // ignore blips shorter than ~240 ms
-const MAX_SEGMENT: usize = SAMPLE_RATE * 5; // flush long speech every 5 s...
-const OVERLAP: usize = SAMPLE_RATE * 3 / 2; // ...keeping 1.5 s so a phrase on the boundary survives
+
+// Streaming: while you keep talking, the last WINDOW of audio is sent for recognition every
+// STEP, so the phrase is caught ~1 s after you say it even mid-sentence or over game noise.
+// WINDOW - STEP = 1.5 s of overlap, longer than "Discord, clip it" even said slowly.
+const WINDOW: usize = SAMPLE_RATE * 5 / 2; // 2.5 s
+const STEP: usize = SAMPLE_RATE; // 1.0 s
+const MIN_PARTIAL: usize = SAMPLE_RATE * 9 / 10; // first partial after ~0.9 s of speech
+const MIN_FINAL_NEW: usize = SAMPLE_RATE * 3 / 10; // final window only if >=0.3 s is new
+const MAX_BUF: usize = SAMPLE_RATE * 4; // memory cap while talking for a long time
 
 /// RMS of a frame mapped to a 0..1 meter: -60 dBFS -> 0.0, 0 dBFS -> 1.0.
 pub fn level(frame: &[f32]) -> f32 {
@@ -34,6 +41,8 @@ pub struct Segmenter {
     above: u32,
     silence: u32,
     voiced: u32,
+    since_emit: usize,
+    emitted: bool,
 }
 
 impl Segmenter {
@@ -49,7 +58,12 @@ impl Segmenter {
         self.speaking
     }
 
-    /// Feeds one frame with its meter level. Returns a finished utterance when one closes.
+    fn tail(&self) -> Vec<f32> {
+        self.buf[self.buf.len().saturating_sub(WINDOW)..].to_vec()
+    }
+
+    /// Feeds one frame with its meter level. Returns a window (at most 2.5 s, newest audio) to
+    /// recognise: every second while speech continues, and once more when it ends.
     pub fn push(&mut self, frame: &[f32], lvl: f32, threshold: f32) -> Option<Vec<f32>> {
         if !self.speaking {
             if lvl >= threshold {
@@ -65,6 +79,8 @@ impl Segmenter {
                 self.speaking = true;
                 self.silence = 0;
                 self.voiced = self.above;
+                self.since_emit = 0;
+                self.emitted = false;
                 self.buf.clear();
                 for f in self.preroll.drain(..) {
                     self.buf.extend_from_slice(&f);
@@ -74,6 +90,7 @@ impl Segmenter {
         }
 
         self.buf.extend_from_slice(frame);
+        self.since_emit += frame.len();
         // Hysteresis: stay "in speech" down to 85 % of the gate so word gaps don't split phrases.
         if lvl >= threshold * 0.85 {
             self.silence = 0;
@@ -83,19 +100,29 @@ impl Segmenter {
         }
 
         if self.silence >= END_SILENCE_FRAMES {
-            let voiced = self.voiced;
-            let out = std::mem::take(&mut self.buf);
+            // Speech ended: send the newest window unless a partial already covered it.
+            let send = self.voiced >= MIN_VOICED_FRAMES
+                && (!self.emitted || self.since_emit >= MIN_FINAL_NEW);
+            let out = send.then(|| self.tail());
             self.speaking = false;
             self.above = 0;
             self.voiced = 0;
-            return (voiced >= MIN_VOICED_FRAMES).then_some(out);
+            self.buf.clear();
+            return out;
         }
 
-        if self.buf.len() >= MAX_SEGMENT {
-            let tail = self.buf[self.buf.len() - OVERLAP..].to_vec();
-            let out = std::mem::replace(&mut self.buf, tail);
-            self.voiced = 0;
-            return Some(out);
+        if self.buf.len() > MAX_BUF {
+            let cut = self.buf.len() - WINDOW;
+            self.buf.drain(..cut);
+        }
+
+        if self.buf.len() >= MIN_PARTIAL
+            && self.since_emit >= STEP
+            && self.voiced >= MIN_VOICED_FRAMES
+        {
+            self.since_emit = 0;
+            self.emitted = true;
+            return Some(self.tail());
         }
         None
     }
@@ -169,9 +196,29 @@ mod tests {
                 out.push(u);
             }
         }
-        assert_eq!(out.len(), 1);
-        let secs = out[0].len() as f32 / SAMPLE_RATE as f32;
-        assert!(secs > 1.2 && secs < 2.2, "utterance length {secs}");
+        // one partial while talking (~1 s in) plus the final window when speech stops
+        assert!(
+            !out.is_empty() && out.len() <= 2,
+            "got {} windows",
+            out.len()
+        );
+        let secs = out.last().unwrap().len() as f32 / SAMPLE_RATE as f32;
+        assert!(secs > 1.2 && secs <= 2.5, "final window {secs}");
+    }
+
+    #[test]
+    fn long_speech_streams_every_second() {
+        let audio = tone(6.0, 0.3); // someone talking non-stop for 6 s
+        let mut seg = Segmenter::new();
+        let mut times = Vec::new();
+        for (i, f) in audio.chunks(FRAME).enumerate() {
+            if let Some(w) = seg.push(f, level(f), 0.4) {
+                assert!(w.len() <= WINDOW);
+                times.push(i as f32 * FRAME as f32 / SAMPLE_RATE as f32);
+            }
+        }
+        assert!(times.len() >= 5, "{times:?}");
+        assert!(times[0] < 1.3, "first window too late: {times:?}");
     }
 
     #[test]

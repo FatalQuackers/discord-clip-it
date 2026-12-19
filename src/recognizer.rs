@@ -95,6 +95,12 @@ fn run(shared: Arc<Shared>, rx: Receiver<Vec<f32>>, threads: usize) {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        // Latency over completeness: if windows piled up while we were busy (game hogging the
+        // CPU), skip straight to the newest one. Windows overlap, so nothing said is lost.
+        while let Ok(newer) = rx.try_recv() {
+            audio = newer;
+        }
+        let started = Instant::now();
         let Some(state) = state.as_mut() else {
             continue;
         };
@@ -144,10 +150,10 @@ fn run(shared: Arc<Shared>, rx: Receiver<Vec<f32>>, threads: usize) {
         p.set_temperature_inc(0.0);
         // Biases decoding toward the phrase's spelling ("Discord" rather than "this cord").
         p.set_initial_prompt(&prompt);
-        // Short clips don't need the full 30 s encoder window. 768 (~15 s) is ~2x faster than
-        // the default while keeping accuracy; going lower hurts fast speech noticeably.
+        // Windows are <= ~3 s, so the full 30 s encoder window is wasted work. 512 (~10 s of
+        // context) is ~3x faster than the default and still accurate for a short phrase.
         let secs = audio.len() as f32 / crate::vad::SAMPLE_RATE as f32;
-        p.set_audio_ctx(((secs * 50.0) as i32 + 64).clamp(768, 1500));
+        p.set_audio_ctx(((secs * 50.0) as i32 + 64).clamp(512, 1500));
 
         if state.full(p, &audio).is_err() {
             continue;
@@ -173,10 +179,14 @@ fn run(shared: Arc<Shared>, rx: Receiver<Vec<f32>>, threads: usize) {
                 .wake_phrases
                 .iter()
                 .any(|p| matches(&text, p, settings.match_strictness, settings.loose_matching));
-        shared.push_heard(text.clone(), hit);
+        shared.push_heard(text.clone(), hit, started.elapsed().as_millis() as u32);
         if hit {
             last_clip = Some(Instant::now());
             fire(&shared, text, false);
+            // The windows still queued contain the same phrase: drop them, and tell the audio
+            // thread to start a fresh segment so it isn't recognised (and clipped) twice.
+            shared.clip_epoch.fetch_add(1, Ordering::Relaxed);
+            while rx.try_recv().is_ok() {}
         }
     }
 }

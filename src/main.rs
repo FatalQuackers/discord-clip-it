@@ -52,6 +52,8 @@ pub struct Heard {
     pub time: DateTime<Local>,
     pub text: String,
     pub matched: bool,
+    /// How long recognition took, shown so slow-downs (e.g. heavy games) are visible.
+    pub took_ms: u32,
 }
 
 #[derive(Clone)]
@@ -103,6 +105,8 @@ pub struct Shared {
     recent_heard: Mutex<VecDeque<Heard>>,
     update: Mutex<updater::UpdateStatus>,
     pub update_check_now: AtomicBool,
+    /// Bumped on every clip; the audio thread restarts its segment so one phrase = one clip.
+    pub clip_epoch: AtomicU32,
     engine: Mutex<EngineStatus>,
     audio: Mutex<AudioStatus>,
     ctx: OnceLock<egui::Context>,
@@ -120,6 +124,7 @@ impl Shared {
             recent_heard: Mutex::new(VecDeque::new()),
             update: Mutex::new(updater::UpdateStatus::Idle),
             update_check_now: AtomicBool::new(false),
+            clip_epoch: AtomicU32::new(0),
             engine: Mutex::new(EngineStatus::Loading),
             audio: Mutex::new(AudioStatus::Stopped),
             ctx: OnceLock::new(),
@@ -167,12 +172,13 @@ impl Shared {
         self.history.lock().unwrap().clear();
     }
 
-    pub fn push_heard(&self, text: String, matched: bool) {
+    pub fn push_heard(&self, text: String, matched: bool, took_ms: u32) {
         let mut h = self.recent_heard.lock().unwrap();
         h.push_front(Heard {
             time: Local::now(),
             text,
             matched,
+            took_ms,
         });
         h.truncate(5);
         drop(h);

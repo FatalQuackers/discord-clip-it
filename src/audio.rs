@@ -87,6 +87,7 @@ fn run(
     let mut pending: Vec<f32> = Vec::with_capacity(FRAME * 4);
     let mut resampled: Vec<f32> = Vec::with_capacity(FRAME * 8);
     let mut meter = 0.0f32;
+    let mut clip_epoch = shared.clip_epoch.load(Ordering::Relaxed);
 
     loop {
         // ---- (re)open or close the stream --------------------------------------------------
@@ -165,6 +166,12 @@ fn run(
                 continue;
             }
         };
+
+        let epoch = shared.clip_epoch.load(Ordering::Relaxed);
+        if epoch != clip_epoch {
+            clip_epoch = epoch;
+            seg.reset(); // just clipped: don't resend the same phrase in the next window
+        }
 
         resampled.clear();
         l.resampler.process(&chunk, &mut resampled);
