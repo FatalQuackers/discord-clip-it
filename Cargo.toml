@@ -1,0 +1,51 @@
+[package]
+name = "discord-clip-it"
+version = "1.1.0"
+edition = "2021"
+description = "Say \"Discord, clip it\" to trigger Discord Clips. Offline, local, tiny."
+license = "MIT"
+publish = false
+
+[dependencies]
+# UI: glow (OpenGL) renderer is far lighter than wgpu; no persistence/accesskit to keep RAM down.
+eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "glow"] }
+
+# Audio capture (WASAPI on Windows).
+cpal = "=0.18.2"
+
+# Offline speech recognition (whisper.cpp, CPU only).
+whisper-rs = "=0.16.0"
+
+# System tray + context menu.
+tray-icon = "=0.28.0"
+
+# Config + timestamps.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# HTTPS for the self-updater (GitHub Releases) and first-run model download.
+# native-tls = Windows' built-in SChannel: no extra C toolchain needs, smaller exe.
+ureq = { version = "3.6", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+# Native Win32: SendInput (scan-code keystrokes), PlaySound (chime), single-instance mutex.
+windows = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Media_Audio",
+] }
+
+[profile.release]
+opt-level = 3          # keep 3: the cmake build of whisper.cpp follows this (Release, not MinSizeRel)
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 2          # dependencies optimised even in debug, so whisper/egui are usable while developing

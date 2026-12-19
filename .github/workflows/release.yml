@@ -1,0 +1,56 @@
+# Builds a portable discord-clip-it.exe and attaches it to a GitHub Release.
+# Push a tag like v1.2.0 (matching the version in Cargo.toml) and every installed copy
+# auto-updates within ~6 hours.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Build whisper.cpp for any AVX2 CPU (2013+), not just the CI machine's CPU.
+      # Without this, -march=native could crash on your PC with "illegal instruction".
+      GGML_NATIVE: "OFF"
+      GGML_AVX: "ON"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Locate CMake and libclang on the runner
+        shell: pwsh
+        run: |
+          "CMAKE=$((Get-Command cmake).Source)" >> $env:GITHUB_ENV
+          "LIBCLANG_PATH=$(Split-Path (Get-Command clang).Source)" >> $env:GITHUB_ENV
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$ver" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != Cargo.toml v$ver" }
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/discord-clip-it.exe
+          generate_release_notes: true
